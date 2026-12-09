@@ -1,0 +1,44 @@
+name: RACES API tests
+on:
+  workflow_dispatch:
+  push:
+    branches: [races-v2]
+    paths:
+      - 'api/**'
+      - '.github/workflows/races-api-tests.yml'
+permissions:
+  contents: read
+jobs:
+  api-tests:
+    runs-on: ubuntu-24.04
+    services:
+      mariadb:
+        image: mariadb:10.11
+        env:
+          MARIADB_ROOT_PASSWORD: ci-only-root
+          MARIADB_DATABASE: races_test
+          MARIADB_USER: races_test
+          MARIADB_PASSWORD: ci-only-password
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="healthcheck.sh --connect --innodb_initialized"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=20
+    env:
+      RACES_TEST_DSN: mysql:host=127.0.0.1;port=3306;dbname=races_test;charset=utf8mb4
+      RACES_TEST_USER: races_test
+      RACES_TEST_PASSWORD: ci-only-password
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check PHP prerequisites
+        run: php -v && php -r 'exit(extension_loaded("pdo_mysql") && extension_loaded("sodium") ? 0 : 1);'
+      - name: Syntax check
+        run: find api -name '*.php' -print0 | xargs -0 -n1 php -l
+      - name: Cryptographic tests
+        run: |
+          php api/tests/totp_test.php
+          php api/tests/proof_test.php
+      - name: Database integration test
+        run: php api/tests/session_integration_test.php
