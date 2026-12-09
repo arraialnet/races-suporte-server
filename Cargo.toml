@@ -80,3 +80,7 @@ strip = true
 
 [patch.crates-io]
 tungstenite = { git = "https://github.com/rustdesk-org/tungstenite-rs", rev = "efce47e5364f00a63302cf07ab1fb13ded478914" }
+
+[features]
+default = []
+races-legacy-test = []
