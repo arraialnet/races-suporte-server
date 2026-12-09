@@ -21,9 +21,11 @@ final class GrantIssuer
         if (!$row) return null;
         if (hash_equals($row['technician_key'],$endpointKey)) {
             if ($technicianId === null || $technicianId !== (int)$row['technician_id']) return null;
+            $peerKey = $row['customer_key'];
             $endpoint = 'tech';
             $peer = 'customer';
         } elseif (hash_equals($row['customer_key'],$endpointKey)) {
+            $peerKey = $row['technician_key'];
             $endpoint = 'customer';
             $peer = 'tech';
         } else {
@@ -35,6 +37,7 @@ final class GrantIssuer
         $payload = json_encode([
             'version'=>2,'session'=>$session,'endpoint'=>$endpoint,'peer'=>$peer,
             'endpoint_key'=>array_values(unpack('C*',$endpointKey)),
+            'peer_key'=>array_values(unpack('C*',$peerKey)),
             'audience'=>$audience,'issued_at'=>$now,'expires_at'=>$expires
         ],JSON_THROW_ON_ERROR|JSON_UNESCAPED_SLASHES);
         return [
