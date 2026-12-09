@@ -241,3 +241,16 @@ mod pairing_tests {
         assert_eq!(envelope.authenticate(&mut challenge, &issuer, "hbbs", "s", "a", "b", 150), Err(AuthError::Proof));
     }
 }
+
+
+/// Temporary development gate. Normal binaries reject all legacy transport
+/// until authenticated handlers are available. Never deploy legacy-test builds.
+pub fn legacy_test_mode() -> bool {
+    cfg!(feature = "races-legacy-test")
+}
+
+#[cfg(all(test, not(feature = "races-legacy-test")))]
+#[test]
+fn legacy_transport_is_disabled_by_default() {
+    assert!(!legacy_test_mode());
+}
