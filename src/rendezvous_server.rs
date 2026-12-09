@@ -421,6 +421,11 @@ impl RendezvousServer {
         socket: &mut FramedSocket,
         key: &str,
     ) -> ResultType<()> {
+        // V2 authentication is not yet connected to UDP registration.
+        // Do not expose the legacy registration path by default.
+        if !crate::races_auth::legacy_test_mode() {
+            return Ok(());
+        }
         if let Ok(msg_in) = RendezvousMessage::parse_from_bytes(bytes) {
             match msg_in.union {
                 Some(rendezvous_message::Union::RegisterPeer(rp)) => {
@@ -580,6 +585,10 @@ impl RendezvousServer {
         key: &str,
         ws: bool,
     ) -> bool {
+        // Until the authenticated transport is integrated, fail closed.
+        if !crate::races_auth::legacy_test_mode() {
+            return false;
+        }
         if let Ok(msg_in) = RendezvousMessage::parse_from_bytes(bytes) {
             match msg_in.union {
                 Some(rendezvous_message::Union::PunchHoleRequest(ph)) => {
