@@ -485,8 +485,9 @@ async fn make_pair(
 
 /// Checks a configured relay key and pairs a request with a waiting connection.
 async fn make_pair_(stream: impl StreamTrait, addr: SocketAddr, key: &str, limiter: Limiter) {
-    // Reject legacy relay pairing unless explicitly built for isolated tests.
+    // V2 uses a separate authenticated handshake; no legacy fallback.
     if !hbbs::races_auth::legacy_test_mode() {
+        races_pair(stream, addr, limiter).await;
         return;
     }
     let mut stream = stream;
@@ -533,6 +534,119 @@ async fn make_pair_(stream: impl StreamTrait, addr: SocketAddr, key: &str, limit
             }
         }
     }
+}
+
+
+use hbbs::races_auth::{AuthEnvelope, Challenge, Grant, relay_candidate, validate_relay_pair};
+use hbbs::races_live::LiveAuth;
+use sodiumoxide::crypto::sign::ed25519::PublicKey;
+
+enum RacesSlot {
+    Waiting(Arc<()>, Grant, Box<dyn StreamTrait>),
+    Active(Arc<()>),
+}
+lazy_static::lazy_static! {
+    static ref RACES_SLOTS: std::sync::Mutex<HashMap<String, RacesSlot>> = Default::default();
+    static ref RACES_ADMISSION: tokio::sync::Semaphore = tokio::sync::Semaphore::new(128);
+}
+struct RacesSlotGuard {
+    session: String,
+    generation: Arc<()>,
+}
+impl Drop for RacesSlotGuard {
+    fn drop(&mut self) {
+        if let Ok(mut slots) = RACES_SLOTS.lock() {
+            let owned = match slots.get(&self.session) {
+                Some(RacesSlot::Waiting(g, _, _)) | Some(RacesSlot::Active(g)) =>
+                    Arc::ptr_eq(g, &self.generation),
+                None => false,
+            };
+            if owned { slots.remove(&self.session); }
+        }
+    }
+}
+fn races_now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+        .map(|t| t.as_secs()).unwrap_or(0)
+}
+async fn races_watch(live: &LiveAuth, a: &Grant, b: &Grant) {
+    loop {
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        let now = races_now();
+        let (a_ok,b_ok) = tokio::join!(live.active(a,now),live.active(b,now));
+        if !a_ok || !b_ok { return; }
+    }
+}
+
+/// Experimental authenticated TCP relay. Deploy only behind a trusted TLS
+/// transport; clients must authenticate the server before signing a challenge.
+/// The Windows V2 client must implement this handshake before use.
+async fn races_pair(mut stream: impl StreamTrait, addr: SocketAddr, limiter: Limiter) {
+    if stream.is_ws() { return; }
+    let Ok(_admission) = RACES_ADMISSION.try_acquire() else { return; };
+    let Ok(live) = LiveAuth::from_env() else { return; };
+    let Ok(public) = std::env::var("RACES_ISSUER_PUBLIC_KEY") else { return; };
+    let Ok(public) = base64::decode(public) else { return; };
+    let Some(issuer) = PublicKey::from_slice(&public) else { return; };
+    // Require the V2 marker before allocating a challenge.
+    stream.set_max_packet_length(8192);
+    let Ok(Some(Ok(marker))) = timeout(5_000, stream.recv()).await else { return; };
+    if marker.as_ref() != b"RACES-RELAY-V2" { return; }
+    let Ok(mut challenge) = Challenge::new() else { return; };
+    let Some(nonce) = challenge.nonce() else { return; };
+    if !matches!(timeout(5_000, stream.send_raw(Bytes::copy_from_slice(&nonce))).await, Ok(Ok(()))) { return; }
+    let Ok(Some(Ok(bytes))) = timeout(25_000, stream.recv()).await else { return; };
+    let Ok(envelope) = serde_json::from_slice::<AuthEnvelope>(&bytes) else { return; };
+    let Ok(candidate) = relay_candidate(&envelope) else { return; };
+    let Ok(grant) = envelope.authenticate(&mut challenge, &issuer, "hbbr",
+        &candidate.session, &candidate.endpoint, &candidate.peer, races_now()) else { return; };
+    if !live.active(&grant,races_now()).await { return; }
+
+    let session = grant.session.clone();
+    let generation = Arc::new(());
+    let mut own_stream = Some(stream);
+    let paired = {
+        let Ok(mut slots) = RACES_SLOTS.lock() else { return; };
+        match slots.get(&session) {
+            Some(RacesSlot::Active(_)) => return,
+            Some(RacesSlot::Waiting(_,other,_)) => {
+                if validate_relay_pair(other,&grant,races_now()).is_err() { return; }
+                let Some(RacesSlot::Waiting(_,other,peer)) = slots.remove(&session) else { return; };
+                slots.insert(session.clone(),RacesSlot::Active(generation.clone()));
+                Some((other,peer))
+            }
+            None => {
+                if slots.len() >= 128 { return; }
+                let Some(stream) = own_stream.take() else { return; };
+                slots.insert(session.clone(),RacesSlot::Waiting(generation.clone(),grant.clone(),Box::new(stream)));
+                None
+            }
+        }
+    };
+    let _guard = RacesSlotGuard { session, generation };
+    let Some((other,mut peer)) = paired else {
+        tokio::time::sleep(Duration::from_secs(30)).await;
+        return;
+    };
+    let Some(mut stream) = own_stream else { return; };
+    // Check again immediately before opening the data path.
+    let now = races_now();
+    let (a_ok,b_ok) = tokio::join!(live.active(&grant,now),live.active(&other,now));
+    if !a_ok || !b_ok || validate_relay_pair(&grant,&other,races_now()).is_err() { return; }
+    let (a_ready,b_ready) = tokio::join!(
+        timeout(5_000, stream.send_raw(Bytes::from_static(b"RACES-READY-V2"))),
+        timeout(5_000, peer.send_raw(Bytes::from_static(b"RACES-READY-V2")))
+    );
+    if !matches!(a_ready,Ok(Ok(()))) || !matches!(b_ready,Ok(Ok(()))) { return; }
+    stream.set_raw();
+    peer.set_raw();
+    let id = format!("{}:{}",addr.ip(),addr.port());
+    USAGE.write().await.insert(id.clone(),Default::default());
+    tokio::select! {
+        _ = relay(addr,&mut stream,&mut peer,limiter,id.clone()) => {},
+        _ = races_watch(&live,&grant,&other) => {},
+    }
+    USAGE.write().await.remove(&id);
 }
 
 /// Removes a waiting connection only if it still owns the requested pair ID.
