@@ -133,7 +133,19 @@ final class SessionStore
     /** Internal lookup; never expose raw key material or trust this alone as proof. */
     public function active(string $session): ?array
     {
-        $row = $this->query("SELECT technician_id,technician_key,customer_key,UNIX_TIMESTAMP(session_expires_at) AS expires_at FROM races_support_sessions WHERE id=? AND state='authorized' AND session_expires_at>UTC_TIMESTAMP(6)", [$this->sessionId($session)])->fetch(PDO::FETCH_ASSOC);
+        $row = $this->query("SELECT s.technician_id,s.technician_key,s.customer_key,UNIX_TIMESTAMP(s.session_expires_at) AS expires_at FROM races_support_sessions s JOIN races_support_technicians t ON t.id=s.technician_id WHERE s.id=? AND s.state='authorized' AND s.session_expires_at>UTC_TIMESTAMP(6) AND t.enabled=1", [$this->sessionId($session)])->fetch(PDO::FETCH_ASSOC);
         return $row ?: null;
+    }
+    /** Only a customer proving possession of the enrolled key can end a session. */
+    public function end(string $session,string $customerKey): bool
+    {
+        if (strlen($customerKey)!==32) return false;
+        $id = $this->sessionId($session);
+        return $this->transaction(function () use ($id,$customerKey) {
+            $n = $this->query("UPDATE races_support_sessions SET state='ended',ended_at=UTC_TIMESTAMP(6) WHERE id=? AND customer_key=? AND state IN ('claimed','authorized')", [$id,$customerKey])->rowCount();
+            if ($n!==1) return false;
+            $this->event($id,'ended');
+            return true;
+        });
     }
 }
