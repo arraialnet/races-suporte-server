@@ -10,8 +10,8 @@ if (!$dsn || !str_contains($dsn,'dbname=races_test;')) throw new RuntimeExceptio
 $db=new PDO($dsn,getenv('RACES_TEST_USER'),getenv('RACES_TEST_PASSWORD'),[PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION,PDO::ATTR_EMULATE_PREPARES=>false]);
 $db->exec("SET time_zone='+00:00'");
 foreach (glob(__DIR__.'/../schema/*.sql') as $file) {
-    foreach (explode(';',file_get_contents($file)) as $sql) {
-        if (trim(preg_replace('/^--.*$/m','',$sql))!=='') $db->exec($sql);
+    foreach (explode(';',preg_replace('/^--.*$/m','',file_get_contents($file))) as $sql) {
+        if (trim($sql)!=='') $db->exec($sql);
     }
 }
 $hash=password_hash('disposable-test-password',PASSWORD_DEFAULT);
