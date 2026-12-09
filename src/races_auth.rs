@@ -160,3 +160,84 @@ mod challenge_tests {
         assert_eq!(c.consume(), Err(AuthError::Proof));
     }
 }
+
+
+/// Only complementary grants for the same session may be paired.
+/// Inputs must already have passed signature, proof, expiry and revocation
+/// validation. The relay must consume the authorization for each leg once.
+pub fn validate_relay_pair(first: &Grant, second: &Grant, now: u64) -> Result<(), AuthError> {
+    if first.audience != "hbbr" || second.audience != "hbbr"
+        || first.session != second.session
+        || first.endpoint != second.peer || first.peer != second.endpoint
+        || first.endpoint == second.endpoint || first.endpoint_key == second.endpoint_key {
+        return Err(AuthError::Scope);
+    }
+    for grant in [first, second] {
+        if grant.issued_at > now || grant.expires_at <= now {
+            return Err(AuthError::Expired);
+        }
+    }
+    Ok(())
+}
+
+/// Wire representation for the authenticated handshake, independent of
+/// RustDesk's existing public license key. Binary values use standard base64.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AuthEnvelope {
+    pub payload: String,
+    pub signature: String,
+    pub proof: String,
+}
+
+impl AuthEnvelope {
+    /// Consume the connection challenge before decoding untrusted input.
+    /// The expected identities must come from trusted session state, not
+    /// from the envelope itself.
+    pub fn authenticate(
+        &self, challenge: &mut Challenge, issuer: &PublicKey,
+        audience: &str, session: &str, endpoint: &str, peer: &str, now: u64,
+    ) -> Result<Grant, AuthError> {
+        let nonce = challenge.consume()?;
+        if self.payload.len() > 5464 || self.signature.len() != 88 || self.proof.len() != 88 {
+            return Err(AuthError::Malformed);
+        }
+        let payload = base64::decode(&self.payload).map_err(|_| AuthError::Malformed)?;
+        let signature = base64::decode(&self.signature).map_err(|_| AuthError::Malformed)?;
+        let proof = base64::decode(&self.proof).map_err(|_| AuthError::Malformed)?;
+        let signature = Signature::from_bytes(&signature).map_err(|_| AuthError::Malformed)?;
+        let proof = Signature::from_bytes(&proof).map_err(|_| AuthError::Malformed)?;
+        verify(issuer, &payload, &signature, &proof, &nonce, audience, session, endpoint, peer, now)
+    }
+}
+
+#[cfg(test)]
+mod pairing_tests {
+    use super::*;
+    fn grant(endpoint: &str, peer: &str, key: u8) -> Grant {
+        Grant { version: 2, session: "s".into(), endpoint: endpoint.into(),
+            peer: peer.into(), endpoint_key: [key;32], audience: "hbbr".into(),
+            issued_at: 100, expires_at: 200 }
+    }
+
+    #[test]
+    fn only_complementary_relay_legs_pair() {
+        let a = grant("tech", "client", 1);
+        let mut b = grant("client", "tech", 2);
+        assert_eq!(validate_relay_pair(&a, &b, 150), Ok(()));
+        assert_eq!(validate_relay_pair(&a, &a, 150), Err(AuthError::Scope));
+        assert_eq!(validate_relay_pair(&a, &b, 200), Err(AuthError::Expired));
+        b.session = "other".into();
+        assert_eq!(validate_relay_pair(&a, &b, 150), Err(AuthError::Scope));
+    }
+
+    #[test]
+    fn malformed_envelope_consumes_challenge() {
+        sodiumoxide::init().unwrap();
+        let (issuer, _) = ed25519::gen_keypair();
+        let mut challenge = Challenge::new().unwrap();
+        let envelope = AuthEnvelope { payload: "".into(), signature: "".into(), proof: "".into() };
+        assert_eq!(envelope.authenticate(&mut challenge, &issuer, "hbbs", "s", "a", "b", 150), Err(AuthError::Malformed));
+        assert_eq!(envelope.authenticate(&mut challenge, &issuer, "hbbs", "s", "a", "b", 150), Err(AuthError::Proof));
+    }
+}
