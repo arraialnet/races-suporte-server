@@ -1,0 +1,111 @@
+//! RACES V2 authorization primitives. Not yet wired into network handlers.
+//! The issuer signs a short-lived, endpoint-specific grant. The endpoint
+//! signs a fresh server challenge and the grant signature. The caller MUST
+//! generate a random challenge per connection and consume it atomically.
+use sodiumoxide::crypto::sign::ed25519::{self, PublicKey, Signature};
+use serde::{Deserialize, Serialize};
+
+pub const MAX_GRANT_SECONDS: u64 = 600;
+const DOMAIN: &[u8] = b"RACES-SUPPORT-V2-PROOF\0";
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Grant {
+    pub version: u8,
+    pub session: String,
+    pub endpoint: String,
+    pub peer: String,
+    pub endpoint_key: [u8; 32],
+    pub audience: String,
+    pub issued_at: u64,
+    pub expires_at: u64,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum AuthError {
+    Malformed,
+    Signature,
+    Expired,
+    Scope,
+    Proof,
+}
+
+/// Validate the exact signed payload, then its scope and endpoint proof.
+/// Challenge freshness, session state, revocation and single-use consumption
+/// are separate mandatory checks in the transport integration.
+pub fn verify(
+    issuer: &PublicKey,
+    payload: &[u8],
+    signature: &Signature,
+    proof: &Signature,
+    challenge: &[u8; 32],
+    audience: &str,
+    session: &str,
+    endpoint: &str,
+    peer: &str,
+    now: u64,
+) -> Result<Grant, AuthError> {
+    if payload.len() > 4096 {
+        return Err(AuthError::Malformed);
+    }
+    if !ed25519::verify_detached(signature, payload, issuer) {
+        return Err(AuthError::Signature);
+    }
+    let grant: Grant = serde_json::from_slice(payload).map_err(|_| AuthError::Malformed)?;
+    if grant.version != 2 || grant.session.is_empty() || grant.endpoint.is_empty()
+        || grant.peer.is_empty() || grant.endpoint == grant.peer {
+        return Err(AuthError::Malformed);
+    }
+    if grant.expires_at <= now || grant.issued_at > now
+        || grant.expires_at <= grant.issued_at
+        || grant.expires_at - grant.issued_at > MAX_GRANT_SECONDS {
+        return Err(AuthError::Expired);
+    }
+    if grant.audience != audience || grant.session != session
+        || grant.endpoint != endpoint || grant.peer != peer {
+        return Err(AuthError::Scope);
+    }
+    let key = PublicKey::from_slice(&grant.endpoint_key).ok_or(AuthError::Malformed)?;
+    if !ed25519::verify_detached(proof, &proof_message(signature, challenge), &key) {
+        return Err(AuthError::Proof);
+    }
+    Ok(grant)
+}
+
+pub fn proof_message(signature: &Signature, challenge: &[u8; 32]) -> Vec<u8> {
+    let mut msg = DOMAIN.to_vec();
+    msg.extend_from_slice(&signature.to_bytes());
+    msg.extend_from_slice(challenge);
+    msg
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn verifies_grant_and_rejects_wrong_scope_expiry_and_proof() {
+        sodiumoxide::init().unwrap();
+        let (issuer, issuer_secret) = ed25519::gen_keypair();
+        let (endpoint_key, endpoint_secret) = ed25519::gen_keypair();
+        let grant = Grant {
+            version: 2, session: "session-1".into(), endpoint: "tech".into(),
+            peer: "customer".into(), endpoint_key: endpoint_key.0,
+            audience: "hbbs".into(), issued_at: 100, expires_at: 200,
+        };
+        let payload = serde_json::to_vec(&grant).unwrap();
+        let sig = ed25519::sign_detached(&payload, &issuer_secret);
+        let challenge = [7; 32];
+        let proof = ed25519::sign_detached(&proof_message(&sig, &challenge), &endpoint_secret);
+        let check = |audience: &str, peer: &str, now, nonce: &[u8;32]| {
+            verify(&issuer, &payload, &sig, &proof, nonce, audience, "session-1", "tech", peer, now)
+        };
+        assert_eq!(check("hbbs", "customer", 150, &challenge), Ok(grant));
+        assert_eq!(check("hbbr", "customer", 150, &challenge), Err(AuthError::Scope));
+        assert_eq!(check("hbbs", "other", 150, &challenge), Err(AuthError::Scope));
+        assert_eq!(check("hbbs", "customer", 200, &challenge), Err(AuthError::Expired));
+        assert_eq!(check("hbbs", "customer", 150, &[8;32]), Err(AuthError::Proof));
+        let mut tampered = payload.clone();
+        tampered.push(b' ');
+        assert_eq!(verify(&issuer, &tampered, &sig, &proof, &challenge, "hbbs", "session-1", "tech", "customer", 150), Err(AuthError::Signature));
+    }
+}
