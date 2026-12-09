@@ -148,4 +148,15 @@ final class SessionStore
             return true;
         });
     }
+    /** Only enrolled endpoints may inspect session state; technician also needs login. */
+    public function status(string $session,string $key,?int $technician): ?array
+    {
+        if (strlen($key)!==32) return null;
+        $r = $this->query("SELECT s.technician_id,s.technician_key,s.customer_key,s.state,t.display_name,t.enabled,CASE WHEN s.state IN ('pending','claimed') THEN s.code_expires_at<=UTC_TIMESTAMP(6) WHEN s.state='authorized' THEN s.session_expires_at<=UTC_TIMESTAMP(6) ELSE 0 END AS expired FROM races_support_sessions s JOIN races_support_technicians t ON t.id=s.technician_id WHERE s.id=?", [$this->sessionId($session)])->fetch(PDO::FETCH_ASSOC);
+        if (!$r) return null;
+        $isTech = hash_equals($r['technician_key'],$key) && $technician !== null && $technician === (int)$r['technician_id'];
+        $isCustomer = $r['customer_key'] !== null && hash_equals($r['customer_key'],$key);
+        if (!$isTech && !$isCustomer) return null;
+        return ['state'=>!$r['enabled'] ? 'revoked' : ($r['expired'] ? 'expired' : $r['state']), 'technician'=>$r['display_name']];
+    }
 }
