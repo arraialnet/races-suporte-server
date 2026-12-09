@@ -61,6 +61,20 @@ pub async fn start_with_bind(
     port: &str,
     key: &str,
 ) -> ResultType<()> {
+    // The V2 raw TCP backend must never be reachable from the Internet.
+    // TLS is terminated by a separate trusted local proxy.
+    if !hbbs::races_auth::legacy_test_mode() {
+        if !bind_addr.map(|ip| ip.is_loopback()).unwrap_or(false) {
+            bail!("RACES V2 relay requires an explicit loopback bind behind TLS");
+        }
+        hbbs::races_live::LiveAuth::from_env()
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput,e))?;
+        let public = std::env::var("RACES_ISSUER_PUBLIC_KEY")?;
+        let public = base64::decode(public)?;
+        if sodiumoxide::crypto::sign::ed25519::PublicKey::from_slice(&public).is_none() {
+            bail!("Invalid RACES issuer public key");
+        }
+    }
     let key = get_server_sk(key)?;
     if let Ok(mut file) = std::fs::File::open(BLACKLIST_FILE) {
         let mut contents = String::new();
