@@ -5,3 +5,5 @@ mod database;
 mod peer;
 mod version;
 pub mod races_auth;
+
+pub mod races_live;
