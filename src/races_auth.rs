@@ -254,3 +254,24 @@ pub fn legacy_test_mode() -> bool {
 fn legacy_transport_is_disabled_by_default() {
     assert!(!legacy_test_mode());
 }
+
+
+/// Parse candidate routing fields from bounded input. They are not trusted
+/// until authenticate() verifies the signature and the internal API confirms
+/// the endpoint key against the authorized session record.
+pub fn relay_candidate(envelope: &AuthEnvelope) -> Result<Grant, AuthError> {
+    if envelope.payload.len() > 5464 {
+        return Err(AuthError::Malformed);
+    }
+    let payload = base64::decode(&envelope.payload).map_err(|_| AuthError::Malformed)?;
+    if payload.len() > 4096 {
+        return Err(AuthError::Malformed);
+    }
+    let grant: Grant = serde_json::from_slice(&payload).map_err(|_| AuthError::Malformed)?;
+    if grant.session.len() != 32 || !grant.session.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        || grant.audience != "hbbr"
+        || !matches!((grant.endpoint.as_str(), grant.peer.as_str()), ("tech", "customer") | ("customer", "tech")) {
+        return Err(AuthError::Scope);
+    }
+    Ok(grant)
+}
