@@ -485,6 +485,10 @@ async fn make_pair(
 
 /// Checks a configured relay key and pairs a request with a waiting connection.
 async fn make_pair_(stream: impl StreamTrait, addr: SocketAddr, key: &str, limiter: Limiter) {
+    // Reject legacy relay pairing unless explicitly built for isolated tests.
+    if !hbbs::races_auth::legacy_test_mode() {
+        return;
+    }
     let mut stream = stream;
     stream.set_max_packet_length(MAX_RELAY_REQUEST_LEN);
     if let Ok(Some(Ok(bytes))) = timeout(30_000, stream.recv()).await {
