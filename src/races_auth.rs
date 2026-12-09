@@ -16,6 +16,7 @@ pub struct Grant {
     pub endpoint: String,
     pub peer: String,
     pub endpoint_key: [u8; 32],
+    pub peer_key: [u8; 32],
     pub audience: String,
     pub issued_at: u64,
     pub expires_at: u64,
@@ -89,7 +90,7 @@ mod tests {
         let (endpoint_key, endpoint_secret) = ed25519::gen_keypair();
         let grant = Grant {
             version: 2, session: "session-1".into(), endpoint: "tech".into(),
-            peer: "customer".into(), endpoint_key: endpoint_key.0,
+            peer: "customer".into(), endpoint_key: endpoint_key.0, peer_key: [9;32],
             audience: "hbbs".into(), issued_at: 100, expires_at: 200,
         };
         let payload = serde_json::to_vec(&grant).unwrap();
@@ -169,7 +170,8 @@ pub fn validate_relay_pair(first: &Grant, second: &Grant, now: u64) -> Result<()
     if first.audience != "hbbr" || second.audience != "hbbr"
         || first.session != second.session
         || first.endpoint != second.peer || first.peer != second.endpoint
-        || first.endpoint == second.endpoint || first.endpoint_key == second.endpoint_key {
+        || first.endpoint == second.endpoint || first.endpoint_key == second.endpoint_key
+        || first.endpoint_key != second.peer_key || first.peer_key != second.endpoint_key {
         return Err(AuthError::Scope);
     }
     for grant in [first, second] {
@@ -216,7 +218,7 @@ mod pairing_tests {
     use super::*;
     fn grant(endpoint: &str, peer: &str, key: u8) -> Grant {
         Grant { version: 2, session: "s".into(), endpoint: endpoint.into(),
-            peer: peer.into(), endpoint_key: [key;32], audience: "hbbr".into(),
+            peer: peer.into(), endpoint_key: [key;32], peer_key: [if key == 1 {2} else {1};32], audience: "hbbr".into(),
             issued_at: 100, expires_at: 200 }
     }
 
