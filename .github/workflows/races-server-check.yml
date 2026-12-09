@@ -1,0 +1,31 @@
+name: RACES Server checks
+on:
+  workflow_dispatch:
+  push:
+    branches: [races-v2]
+    paths:
+      - 'src/**'
+      - 'Cargo.toml'
+      - '.github/workflows/races-server-check.yml'
+permissions:
+  contents: read
+jobs:
+  server-check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Install native dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config libssl-dev libsodium-dev protobuf-compiler cmake clang libclang-dev
+      - name: Rust version
+        run: rustc --version && cargo --version
+      - name: Compile server binaries
+        run: cargo check --bins
+      - name: Test authorization primitives
+        run: cargo test --lib races_auth
+      - name: Build server binaries
+        run: cargo build --bins
