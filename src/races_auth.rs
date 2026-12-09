@@ -109,3 +109,54 @@ mod tests {
         assert_eq!(verify(&issuer, &tampered, &sig, &proof, &challenge, "hbbs", "session-1", "tech", "customer", 150), Err(AuthError::Signature));
     }
 }
+
+
+/// Connection-local challenge; the handler must consume it before verification.
+pub struct Challenge {
+    nonce: Option<[u8; 32]>,
+    created: std::time::Instant,
+}
+
+impl Challenge {
+    pub fn new() -> Result<Self, AuthError> {
+        sodiumoxide::init().map_err(|_| AuthError::Malformed)?;
+        let mut nonce = [0u8; 32];
+        sodiumoxide::randombytes::randombytes_into(&mut nonce);
+        Ok(Self { nonce: Some(nonce), created: std::time::Instant::now() })
+    }
+
+    pub fn nonce(&self) -> Option<[u8; 32]> {
+        self.nonce
+    }
+
+    pub fn consume(&mut self) -> Result<[u8; 32], AuthError> {
+        let nonce = self.nonce.take().ok_or(AuthError::Proof)?;
+        if self.created.elapsed() >= std::time::Duration::from_secs(30) {
+            return Err(AuthError::Expired);
+        }
+        Ok(nonce)
+    }
+}
+
+#[cfg(test)]
+mod challenge_tests {
+    use super::*;
+    #[test]
+    fn challenge_is_random_and_single_use() {
+        let mut first = Challenge::new().unwrap();
+        let second = Challenge::new().unwrap();
+        assert_ne!(first.nonce(), second.nonce());
+        let expected = first.nonce().unwrap();
+        assert_eq!(first.consume(), Ok(expected));
+        assert_eq!(first.nonce(), None);
+        assert_eq!(first.consume(), Err(AuthError::Proof));
+    }
+
+    #[test]
+    fn expired_challenge_is_consumed_and_rejected() {
+        let mut c = Challenge::new().unwrap();
+        c.created -= std::time::Duration::from_secs(31);
+        assert_eq!(c.consume(), Err(AuthError::Expired));
+        assert_eq!(c.consume(), Err(AuthError::Proof));
+    }
+}
