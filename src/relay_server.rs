@@ -416,7 +416,8 @@ async fn handle_connection(
     ws: bool,
 ) {
     let ip = hbb_common::try_into_v4(addr).ip();
-    if !ws && ip.is_loopback() {
+    // TLS proxy connections arrive from loopback. Never interpret their bytes as console commands.
+    if hbbs::races_auth::legacy_test_mode() && !ws && ip.is_loopback() {
         let limiter = limiter.clone();
         tokio::spawn(async move {
             let mut stream = stream;
