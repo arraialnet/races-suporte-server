@@ -1,0 +1,43 @@
+# Staging only. Host TLS proxy configuration and firewall must be verified first.
+services:
+  db:
+    image: mariadb:10.11
+    restart: unless-stopped
+    env_file: db.env
+    volumes:
+      - races_db:/var/lib/mysql
+      - ../api/schema:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD","healthcheck.sh","--connect","--innodb_initialized"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+    networks: [dbnet]
+  api:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.api
+    restart: unless-stopped
+    env_file: api.env
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:18083:8080"
+    networks: [dbnet]
+  relay:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.relay
+    restart: unless-stopped
+    env_file: relay.env
+    network_mode: host
+    command: ["--bind","127.0.0.1","--port","22117"]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+networks:
+  dbnet:
+    driver: bridge
+volumes:
+  races_db:
