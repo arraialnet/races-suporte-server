@@ -1,5 +1,5 @@
 FROM php:8.3-apache
-RUN docker-php-ext-install pdo_mysql && a2enmod remoteip
+RUN docker-php-ext-install pdo_mysql && a2enmod remoteip && printf 'Listen 8080\n' > /etc/apache2/ports.conf
 COPY api /opt/races/api
 COPY deploy/apache.conf /etc/apache2/sites-available/000-default.conf
 RUN printf 'display_errors=Off\nlog_errors=On\ndate.timezone=UTC\npost_max_size=16K\n' > /usr/local/etc/php/conf.d/races.ini
