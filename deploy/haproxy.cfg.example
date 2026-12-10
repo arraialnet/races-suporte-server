@@ -1,0 +1,53 @@
+# TEMPLATE ONLY: validate host ports, certificates and DNS before enabling.
+# Run HAProxy on the host, not inside a public-facing container.
+global
+    maxconn 512
+    log /dev/log local0
+
+defaults
+    log global
+    timeout connect 5s
+    timeout client 120s
+    timeout server 120s
+
+frontend races_api
+    mode http
+    bind :24443 ssl crt /etc/races/tls/api.pem ssl-min-ver TLSv1.2
+    option httplog
+    # Replace untrusted forwarding headers with the observed source.
+    http-request del-header X-Forwarded-For
+    http-request del-header Forwarded
+    http-request set-header X-Forwarded-For %[src]
+    http-request set-header X-Forwarded-Proto https
+    acl public_path path -i /index.php
+    http-request deny unless public_path
+    http-request deny unless METH_POST
+    default_backend races_api_local
+
+frontend races_internal
+    mode http
+    bind 127.0.0.1:24444 ssl crt /etc/races/tls/api.pem ssl-min-ver TLSv1.2
+    acl internal_path path -i /internal.php
+    http-request deny unless internal_path
+    http-request deny unless METH_POST
+    default_backend races_api_local
+
+backend races_api_local
+    mode http
+    server api 127.0.0.1:18083 check
+
+frontend races_relay
+    mode tcp
+    bind :22118 ssl crt /etc/races/tls/relay.pem ssl-min-ver TLSv1.2
+    option tcplog
+    timeout client 2h
+    stick-table type ip size 100k expire 1m store conn_cur,conn_rate(10s)
+    tcp-request connection track-sc0 src
+    tcp-request connection reject if { sc_conn_cur(0) gt 20 }
+    tcp-request connection reject if { sc_conn_rate(0) gt 30 }
+    default_backend races_relay_local
+
+backend races_relay_local
+    mode tcp
+    timeout server 2h
+    server relay 127.0.0.1:22117
