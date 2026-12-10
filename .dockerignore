@@ -5,3 +5,5 @@
 **/*.crt
 target
 **/target
+
+deploy/legacy-data/
