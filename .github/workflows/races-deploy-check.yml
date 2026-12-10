@@ -43,6 +43,35 @@ jobs:
         run: |
           docker compose -f deploy/compose.yml exec -T api php -r '$db=new PDO(getenv("RACES_DB_DSN"),getenv("RACES_DB_USER"),getenv("RACES_DB_PASSWORD")); foreach (["sessions","codes","events","technicians","tokens","limits","challenges"] as $t) $db->query("SELECT 1 FROM races_support_".$t." LIMIT 1");'
           docker compose -f deploy/compose.yml exec -T api php /opt/races/api/bin/cleanup.php
+      - name: Start relay and verify authenticated protocol admission
+        run: |
+          docker compose -f deploy/compose.yml up -d relay
+          python3 - <<'PY'
+          import socket, time
+          for attempt in range(30):
+              try:
+                  with socket.create_connection(('127.0.0.1',22117),timeout=2) as s:
+                      # RustDesk framing: one-byte header for payloads <=63 bytes.
+                      marker=b'RACES-RELAY-V2'
+                      s.sendall(bytes([len(marker)<<2])+marker)
+                      s.settimeout(5)
+                      header=s.recv(1)
+                      assert header==bytes([32<<2]), repr(header)
+                      nonce=b''
+                      while len(nonce)<32:
+                          chunk=s.recv(32-len(nonce))
+                          assert chunk, 'truncated nonce'
+                          nonce+=chunk
+                      s.sendall(bytes([2<<2])+b'{}')
+                      assert s.recv(1)==b'', 'invalid proof was not rejected'
+                  break
+              except (ConnectionRefusedError, TimeoutError):
+                  if attempt==29: raise
+                  time.sleep(2)
+          with socket.create_connection(('127.0.0.1',22117),timeout=3) as s:
+              s.sendall(bytes([1<<2])+b'h')
+              assert s.recv(1)==b'', 'legacy console or protocol still accessible'
+          PY
       - name: Clean disposable CI resources
         if: always()
         run: |
