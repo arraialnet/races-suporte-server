@@ -1,0 +1,50 @@
+name: RACES ARM64 deployment validation
+on:
+  workflow_dispatch:
+  push:
+    branches: [races-v2]
+    paths:
+      - 'deploy/**'
+      - '.github/workflows/races-deploy-check.yml'
+permissions:
+  contents: read
+jobs:
+  arm64:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          submodules: recursive
+      - name: Confirm architecture
+        run: test "$(uname -m)" = aarch64
+      - name: Validate PHP and generate disposable staging credentials
+        run: |
+          php -l deploy/init-secrets.php
+          php deploy/init-secrets.php https://example.invalid/internal.php
+          test "$(stat -c '%a' deploy/api.env)" = 600
+          sha256sum deploy/*.env > /tmp/races-env.sha256
+          if php deploy/init-secrets.php https://example.invalid/internal.php; then exit 1; fi
+          sha256sum -c /tmp/races-env.sha256
+          docker compose -f deploy/compose.yml config --quiet
+      - name: Build ARM64 API and relay images
+        run: docker compose -f deploy/compose.yml build api relay
+      - name: Start isolated database and API
+        run: |
+          docker compose -f deploy/compose.yml up -d --wait db api
+          for i in $(seq 1 30); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18083/index.php || true)
+            if [ "$code" = 403 ] || [ "$code" = 405 ]; then exit 0; fi
+            sleep 2
+          done
+          exit 1
+      - name: Validate database schema and cleanup
+        run: |
+          docker compose -f deploy/compose.yml exec -T api php -r '$db=new PDO(getenv("RACES_DB_DSN"),getenv("RACES_DB_USER"),getenv("RACES_DB_PASSWORD")); foreach (["sessions","codes","events","technicians","tokens","limits","challenges"] as $t) $db->query("SELECT 1 FROM races_support_".$t." LIMIT 1");'
+          docker compose -f deploy/compose.yml exec -T api php /opt/races/api/bin/cleanup.php
+      - name: Clean disposable CI resources
+        if: always()
+        run: |
+          docker compose -f deploy/compose.yml down -v || true
+          rm -f deploy/db.env deploy/api.env deploy/relay.env /tmp/races-env.sha256
