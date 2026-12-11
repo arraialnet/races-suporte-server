@@ -1,0 +1,12 @@
+[Unit]
+Description=Synchronize RACES TLS certificates from Traefik
+After=docker.service network-online.target
+Requires=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I /usr/local/lib/races/sync-traefik-cert.py
+UMask=0077
+PrivateTmp=true
+NoNewPrivileges=true
+TimeoutStartSec=5min

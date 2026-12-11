@@ -1,0 +1,10 @@
+[Unit]
+Description=Check RACES certificates twice daily
+
+[Timer]
+OnCalendar=*-*-* 00,12:15:00
+Persistent=true
+RandomizedDelaySec=10min
+
+[Install]
+WantedBy=timers.target
